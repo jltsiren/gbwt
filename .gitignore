@@ -19,6 +19,8 @@ remove_seq
 
 # Tests
 test_bwtmerge
+test_construction
+test_fast_locate
 test_gbwt
 test_metadata
 test_queries

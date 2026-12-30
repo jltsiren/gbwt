@@ -1,10 +1,8 @@
 #include <gtest/gtest.h>
 
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
-
 #include <gbwt/dynamic_gbwt.h>
+
+#include "test_common.h"
 
 using namespace gbwt;
 
@@ -13,154 +11,17 @@ namespace
 
 //------------------------------------------------------------------------------
 
-// This is the components_ref test case from GBWTGraph, except we have added a
-// gap (node 24) into the node id space of the second component.
-
-vector_type
-createPath(const std::vector<std::pair<node_type, bool>>& nodes)
-{
-  vector_type result;
-  for(const std::pair<node_type, bool>& node_visit : nodes)
-  {
-    result.push_back(Node::encode(node_visit.first, node_visit.second));
-  }
-  return result;
-}
-
-std::vector<vector_type>
-createPaths(bool first_component, bool second_component)
-{
-  std::vector<vector_type> result;
-  if(first_component)
-  {
-    result.push_back(createPath({ { 11, false }, { 13, false }, { 14, false}, { 15, false }, { 17, false } }));
-    result.push_back(createPath({ { 11, false }, { 12, false }, { 14, false}, { 15, false }, { 17, false } }));
-    result.push_back(createPath({ { 11, false }, { 13, false }, { 14, false}, { 16, false }, { 17, false } }));
-  }
-  if(second_component)
-  {
-    result.push_back(createPath({ { 21, false }, { 23, false }, { 25, true }, { 22, true }, { 21, true } }));
-    result.push_back(createPath({ { 21, false }, { 22, false }, { 25, false }, { 23, true }, { 21, true } }));
-    result.push_back(createPath({ { 21, false }, { 22, false }, { 25, false }, { 26, false } }));
-  }
-  return result;
-}
-
-std::vector<FullPathName>
-createPathNames(bool first_component, bool second_component)
-{
-  std::vector<FullPathName> result;
-  if(first_component)
-  {
-    result.push_back(FullPathName { "ref", "A", 0, 0 });
-    result.push_back(FullPathName { "sample", "A", 1, 0 });
-    result.push_back(FullPathName { "sample", "A", 2, 0 });
-  }
-  if(second_component)
-  {
-    result.push_back(FullPathName { "ref", "B", 0, 0 });
-    result.push_back(FullPathName { "sample", "B", 1, 0 });
-    result.push_back(FullPathName { "sample", "B", 2, 0 });
-  }
-  return result;
-}
-
-template <typename IndexType>
-IndexType buildGBWT(const std::vector<vector_type>& paths, const std::vector<FullPathName>& path_names, bool bidirectional)
-{
-  size_type total_length = 0;
-  for(const vector_type& path : paths) { total_length += path.size(); }
-  total_length += paths.size(); // Endmarkers.
-  if(bidirectional) { total_length *= 2; }
-
-  // 32 bits should be enough, because we always compile with GBWT_SAVE_MEMORY.
-  // We sample every other position to be able to test the edge cases with merging/splitting DASamples.
-  GBWTBuilder builder(32, total_length, 2);
-  for(const vector_type& path : paths) { builder.insert(path, bidirectional); }
-  builder.finish();
-  IndexType index(builder.index);
-  index.addMetadata();
-
-  // TODO: We should integrate metadata construction in the builder.
-  std::unordered_map<std::string, size_type> sample_mapping, contig_mapping;
-  std::vector<std::string> sample_names, contig_names;
-  std::set<std::pair<size_type, size_type>> haplotypes;
-  for(const FullPathName& name : path_names)
-  {
-    auto sample_result = sample_mapping.try_emplace(name.sample_name, sample_mapping.size());
-    if(sample_result.second) { sample_names.push_back(name.sample_name); }
-    auto contig_result = contig_mapping.try_emplace(name.contig_name, contig_mapping.size());
-    if(contig_result.second) { contig_names.push_back(name.contig_name); }
-    haplotypes.insert(std::make_pair(name.haplotype, name.offset));
-  }
-  index.metadata.setSamples(sample_names);
-  index.metadata.setContigs(contig_names);
-  index.metadata.setHaplotypes(haplotypes.size());
-  for(size_type i = 0; i < path_names.size(); i++)
-  {
-    const FullPathName& name = path_names[i];
-    size_type sample_id = sample_mapping[name.sample_name];
-    size_type contig_id = contig_mapping[name.contig_name];
-    index.metadata.addPath(sample_id, contig_id, name.haplotype, name.offset);
-  }
-
-  return index;
-}
-
-//------------------------------------------------------------------------------
-
-void compareGBWTs(const GBWT& index, const GBWT& truth, const std::string& test_case_name)
-{
-  std::string test_case = (test_case_name.empty() ? std::string() : std::string(" in ") + test_case_name);
-
-  bool same_header = (index.header == truth.header);
-  if(!same_header)
-  {
-    EXPECT_EQ(index.header.sequences, truth.header.sequences) << "Wrong number of sequences in GBWT header" << test_case;
-    EXPECT_EQ(index.header.size, truth.header.size) << "Wrong size in GBWT header" << test_case;
-    EXPECT_EQ(index.header.offset, truth.header.offset) << "Wrong offset in GBWT header" << test_case;
-    EXPECT_EQ(index.header.alphabet_size, truth.header.alphabet_size) << "Wrong alphabet size in GBWT header" << test_case;
-    EXPECT_EQ(index.header.flags, truth.header.flags) << "Wrong flags in GBWT header" << test_case;
-  }
-  ASSERT_TRUE(same_header) << "Wrong GBWT header" << test_case;
-
-  bool same_tags = (index.tags == truth.tags);
-  ASSERT_TRUE(same_tags) << "Wrong GBWT tags" << test_case;
-
-  bool same_recordarray_index = (index.bwt.index == truth.bwt.index);
-  ASSERT_TRUE(same_recordarray_index) << "Wrong index for GBWT records" << test_case;
-  bool same_recordarray_data = (index.bwt.data == truth.bwt.data);
-  ASSERT_TRUE(same_recordarray_data) << "Wrong data for GBWT records" << test_case;
-
-  bool same_dasamples_sampled = (index.da_samples.sampled_records == truth.da_samples.sampled_records);
-  ASSERT_TRUE(same_dasamples_sampled) << "Wrong sampled records in DA samples" << test_case;
-  bool same_dasamples_ranges = (index.da_samples.bwt_ranges == truth.da_samples.bwt_ranges);
-  ASSERT_TRUE(same_dasamples_ranges) << "Wrong BWT ranges in DA samples" << test_case;
-  bool same_dasamples_offsets = (index.da_samples.sampled_offsets == truth.da_samples.sampled_offsets);
-  ASSERT_TRUE(same_dasamples_offsets) << "Wrong sampled offsets in DA samples" << test_case;
-  bool same_dasamples_samples = (index.da_samples.array == truth.da_samples.array);
-  ASSERT_TRUE(same_dasamples_samples) << "Wrong samples in DA samples" << test_case;
-
-  bool same_metadata = (index.metadata == truth.metadata);
-  if(!same_metadata)
-  {
-    EXPECT_EQ(index.metadata.samples(), truth.metadata.samples()) << "Wrong number of samples in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.haplotypes(), truth.metadata.haplotypes()) << "Wrong number of haplotypes in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.contigs(), truth.metadata.contigs()) << "Wrong number of contigs in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.paths(), truth.metadata.paths()) << "Wrong number of paths in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.hasPathNames(), truth.metadata.hasPathNames()) << "Wrong path name flag in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.hasSampleNames(), truth.metadata.hasSampleNames()) << "Wrong sample name flag in GBWT metadata" << test_case;
-    EXPECT_EQ(index.metadata.hasContigNames(), truth.metadata.hasContigNames()) << "Wrong contig name flag in GBWT metadata" << test_case;
-  }
-  ASSERT_TRUE(same_metadata) << "Wrong GBWT metadata" << test_case;
-}
-
-//------------------------------------------------------------------------------
-
 using IndexTypes = ::testing::Types<GBWT, DynamicGBWT>;
 
+// The other index type in a conversion.
+template<typename T> struct OtherIndex { using type = DynamicGBWT; };
+template<> struct OtherIndex<DynamicGBWT> { using type = GBWT; };
+template<typename T> using OtherIndexType = typename OtherIndex<T>::type;
+
+//------------------------------------------------------------------------------
+
 template <typename T>
-class SerializeTest : public ::testing::Test
+class GBWTTest : public ::testing::Test
 {
 public:
   std::vector<vector_type> paths;
@@ -171,178 +32,272 @@ public:
     this->paths = createPaths(true, true);
     this->path_names = createPathNames(true, true);
   }
+
+  T buildIndex(bool bidirectional, bool metadata) const
+  {
+    T index = buildWithBuilder<T>(this->paths, bidirectional);
+    if(metadata) { addFullMetadata(index, this->path_names); }
+    return index;
+  }
+
+  std::string testCaseName(bool bidirectional, bool metadata) const
+  {
+    std::string result = (bidirectional ? "bidirectional" : "unidirectional");
+    result += (metadata ? " with metadata" : " without metadata");
+    return result;
+  }
 };
 
-TYPED_TEST_SUITE(SerializeTest, IndexTypes);
+TYPED_TEST_SUITE(GBWTTest, IndexTypes);
 
-TYPED_TEST(SerializeTest, SDSL)
+//------------------------------------------------------------------------------
+
+// Check that the index contains the expected sequences and metadata.
+template<class IndexType>
+void
+checkIndex(const IndexType& index, const std::vector<vector_type>& paths,
+           const std::vector<FullPathName>& path_names, bool bidirectional, bool metadata,
+           const std::string& test_case)
 {
-  using index_type = TypeParam;
-
-  index_type index = buildGBWT<index_type>(this->paths, this->path_names, true);
-  std::string filename = TempFile::getName("gbwt");
-  sdsl::store_to_file(index, filename);
-
-  index_type loaded_index;
-  sdsl::load_from_file(loaded_index, filename);
-  TempFile::remove(filename);
-
-  // Convert to GBWT, as we can only compare them.
-  GBWT loaded(loaded_index);
-  GBWT truth(index);
-  compareGBWTs(loaded, truth, "SDSL");
+  EXPECT_EQ(index.bidirectional(), bidirectional) << "Wrong bidirectional flag in " << test_case;
+  checkSequences(index, paths, bidirectional, test_case);
+  if(metadata) { checkPathNames(index, path_names, test_case); }
+  else { EXPECT_FALSE(index.hasMetadata()) << "Unexpected metadata in " << test_case; }
 }
 
-TYPED_TEST(SerializeTest, SimpleSDS)
+// Check that two indexes (possibly of different types) have the same statistics and tags.
+template<class FirstType, class SecondType>
+void
+checkSameStatistics(const FirstType& first, const SecondType& second, const std::string& test_case)
 {
-  using index_type = TypeParam;
-
-  index_type index = buildGBWT<index_type>(this->paths, this->path_names, true);
-  std::string filename = TempFile::getName("gbwt");
-  sdsl::simple_sds::serialize_to(index, filename);
-
-  index_type loaded_index;
-  sdsl::simple_sds::load_from(loaded_index, filename);
-  TempFile::remove(filename);
-
-  // Convert to GBWT, as we can only compare them.
-  GBWT loaded(loaded_index);
-  GBWT truth(index);
-  compareGBWTs(loaded, truth, "Simple-SDS");
+  EXPECT_EQ(second.sequences(), first.sequences()) << "Wrong number of sequences in " << test_case;
+  EXPECT_EQ(second.size(), first.size()) << "Wrong index size in " << test_case;
+  EXPECT_EQ(second.sigma(), first.sigma()) << "Wrong alphabet size in " << test_case;
+  EXPECT_EQ(second.effective(), first.effective()) << "Wrong effective alphabet size in " << test_case;
+  EXPECT_EQ(second.bidirectional(), first.bidirectional()) << "Wrong bidirectional flag in " << test_case;
+  EXPECT_EQ(second.tags, first.tags) << "Wrong tags in " << test_case;
 }
 
-TYPED_TEST(SerializeTest, SimpleSDSVersion)
+//------------------------------------------------------------------------------
+
+TYPED_TEST(GBWTTest, SerializeSDSL)
 {
   using index_type = TypeParam;
 
-  index_type index = buildGBWT<index_type>(this->paths, this->path_names, true);
-  GBWT truth(index);
+  for(bool bidirectional : { false, true })
+  {
+    for(bool metadata : { false, true })
+    {
+      std::string test_case = "SDSL: " + this->testCaseName(bidirectional, metadata);
+      index_type index = this->buildIndex(bidirectional, metadata);
+
+      std::string filename = TempFile::getName("gbwt");
+      sdsl::store_to_file(index, filename);
+      index_type loaded;
+      sdsl::load_from_file(loaded, filename);
+      TempFile::remove(filename);
+
+      compareGBWTs(GBWT(loaded), GBWT(index), test_case);
+      checkIndex(loaded, this->paths, this->path_names, bidirectional, metadata, test_case);
+    }
+  }
+}
+
+TYPED_TEST(GBWTTest, SerializeSimpleSDS)
+{
+  using index_type = TypeParam;
+
+  for(bool bidirectional : { false, true })
+  {
+    for(bool metadata : { false, true })
+    {
+      std::string test_case = "Simple-SDS: " + this->testCaseName(bidirectional, metadata);
+      index_type index = this->buildIndex(bidirectional, metadata);
+
+      std::string filename = TempFile::getName("gbwt");
+      sdsl::simple_sds::serialize_to(index, filename);
+      index_type loaded;
+      sdsl::simple_sds::load_from(loaded, filename);
+      TempFile::remove(filename);
+
+      compareGBWTs(GBWT(loaded), GBWT(index), test_case);
+      checkIndex(loaded, this->paths, this->path_names, bidirectional, metadata, test_case);
+    }
+  }
+}
+
+TYPED_TEST(GBWTTest, SerializeSimpleSDSVersion)
+{
+  using index_type = TypeParam;
 
   for(std::uint32_t version = GBWTHeader::MIN_SERIALIZE_VERSION; version <= GBWTHeader::VERSION; version++)
   {
-    std::string filename = TempFile::getName("gbwt");
-    sdsl::simple_sds::serialize_to(index, filename, version);
+    for(bool bidirectional : { false, true })
+    {
+      for(bool metadata : { false, true })
+      {
+        std::string test_case = "Simple-SDS version " + std::to_string(version) + ": " + this->testCaseName(bidirectional, metadata);
+        index_type index = this->buildIndex(bidirectional, metadata);
 
-    index_type loaded_index;
-    sdsl::simple_sds::load_from(loaded_index, filename);
+        std::string filename = TempFile::getName("gbwt");
+        sdsl::simple_sds::serialize_to(index, filename, version);
+        index_type loaded;
+        sdsl::simple_sds::load_from(loaded, filename);
+        TempFile::remove(filename);
+
+        compareGBWTs(GBWT(loaded), GBWT(index), test_case);
+        checkIndex(loaded, this->paths, this->path_names, bidirectional, metadata, test_case);
+      }
+    }
+  }
+}
+
+TYPED_TEST(GBWTTest, SerializeEmpty)
+{
+  using index_type = TypeParam;
+
+  index_type index;
+  ASSERT_TRUE(index.empty()) << "The index is not empty";
+
+  // SDSL serialization.
+  {
+    std::string filename = TempFile::getName("gbwt");
+    sdsl::store_to_file(index, filename);
+    index_type loaded;
+    sdsl::load_from_file(loaded, filename);
     TempFile::remove(filename);
 
-    // Convert to GBWT, as we can only compare them.
-    GBWT loaded(loaded_index);
-    compareGBWTs(loaded, truth, "Simple-SDS version " + std::to_string(version));
+    compareGBWTs(GBWT(loaded), GBWT(index), "SDSL: empty index");
+    EXPECT_TRUE(loaded.empty()) << "Loaded index is not empty (SDSL)";
+  }
+
+  // Simple-SDS serialization.
+  {
+    std::string filename = TempFile::getName("gbwt");
+    sdsl::simple_sds::serialize_to(index, filename);
+    index_type loaded;
+    sdsl::simple_sds::load_from(loaded, filename);
+    TempFile::remove(filename);
+
+    compareGBWTs(GBWT(loaded), GBWT(index), "Simple-SDS: empty index");
+    EXPECT_TRUE(loaded.empty()) << "Loaded index is not empty (Simple-SDS)";
+  }
+}
+
+TYPED_TEST(GBWTTest, SerializeTags)
+{
+  using index_type = TypeParam;
+
+  index_type index = this->buildIndex(true, true);
+  index.tags.set("comment", "serialization test");
+
+  // SDSL serialization.
+  {
+    std::string filename = TempFile::getName("gbwt");
+    sdsl::store_to_file(index, filename);
+    index_type loaded;
+    sdsl::load_from_file(loaded, filename);
+    TempFile::remove(filename);
+
+    compareGBWTs(GBWT(loaded), GBWT(index), "SDSL: tags");
+    EXPECT_EQ(loaded.tags.get("comment"), "serialization test") << "Wrong tag value after SDSL round trip";
+  }
+
+  // Simple-SDS serialization.
+  {
+    std::string filename = TempFile::getName("gbwt");
+    sdsl::simple_sds::serialize_to(index, filename);
+    index_type loaded;
+    sdsl::simple_sds::load_from(loaded, filename);
+    TempFile::remove(filename);
+
+    compareGBWTs(GBWT(loaded), GBWT(index), "Simple-SDS: tags");
+    EXPECT_EQ(loaded.tags.get("comment"), "serialization test") << "Wrong tag value after Simple-SDS round trip";
   }
 }
 
 //------------------------------------------------------------------------------
 
-class MergeSplitTest : public ::testing::Test
+TYPED_TEST(GBWTTest, ConvertInMemory)
 {
-public:
-  std::vector<vector_type> first_paths, second_paths;
-  std::vector<FullPathName> first_path_names, second_path_names;
-  std::unordered_set<size_type> first_ids, second_ids;
+  using index_type = TypeParam;
+  using other_type = OtherIndexType<index_type>;
 
-  void SetUp() override
+  for(bool bidirectional : { false, true })
   {
-    this->first_paths = createPaths(true, false);
-    this->second_paths = createPaths(false, true);
+    for(bool metadata : { false, true })
+    {
+      std::string test_case = this->testCaseName(bidirectional, metadata);
+      index_type source = this->buildIndex(bidirectional, metadata);
+      source.tags.set("comment", "conversion test");
 
-    this->first_path_names = createPathNames(true, false);
-    this->second_path_names = createPathNames(false, true);
+      // Copy constructor and copy assignment.
+      other_type converted(source);
+      other_type assigned;
+      assigned = source;
 
-    this->first_ids = { 11, 12, 13, 14, 15, 16, 17 };
-    this->second_ids = { 21, 22, 23, 25, 26 };
-  }
-};
+      checkSameStatistics(source, converted, "conversion: " + test_case);
+      checkIndex(converted, this->paths, this->path_names, bidirectional, metadata, "conversion: " + test_case);
+      compareGBWTs(GBWT(assigned), GBWT(converted), "assignment: " + test_case);
 
-TEST_F(MergeSplitTest, Merge)
-{
-  for(const auto& test_case : { std::make_pair(false, "unidirectional"), std::make_pair(true, "bidirectional") })
-  {
-    bool bidirectional = test_case.first;
-    const std::string& test_case_name = test_case.second;
-
-    GBWT first = buildGBWT<GBWT>(this->first_paths, this->first_path_names, bidirectional);
-    GBWT second = buildGBWT<GBWT>(this->second_paths, this->second_path_names, bidirectional);
-    GBWT merged({ first, second });
-
-    std::vector<vector_type> merged_paths = this->first_paths;
-    merged_paths.insert(merged_paths.end(), this->second_paths.begin(), this->second_paths.end());
-    std::vector<FullPathName> merged_path_names = this->first_path_names;
-    merged_path_names.insert(merged_path_names.end(), this->second_path_names.begin(), this->second_path_names.end());
-    GBWT truth = buildGBWT<GBWT>(merged_paths, merged_path_names, bidirectional);
-
-    compareGBWTs(merged, truth, test_case_name);
+      // Converting back must reproduce the source index.
+      index_type roundtrip(converted);
+      index_type roundtrip_assigned;
+      roundtrip_assigned = converted;
+      compareGBWTs(GBWT(roundtrip), GBWT(source), "round trip: " + test_case);
+      compareGBWTs(GBWT(roundtrip_assigned), GBWT(source), "round trip assignment: " + test_case);
+    }
   }
 }
 
-TEST_F(MergeSplitTest, Split)
+TYPED_TEST(GBWTTest, ConvertThroughFiles)
 {
-  for(const auto& test_case : { std::make_pair(false, "unidirectional"), std::make_pair(true, "bidirectional") })
+  using index_type = TypeParam;
+  using other_type = OtherIndexType<index_type>;
+
+  for(bool bidirectional : { false, true })
   {
-    bool bidirectional = test_case.first;
-    const std::string& test_case_name = test_case.second;
-
-    std::vector<vector_type> merged_paths = this->first_paths;
-    merged_paths.insert(merged_paths.end(), this->second_paths.begin(), this->second_paths.end());
-    std::vector<FullPathName> merged_path_names = this->first_path_names;
-    merged_path_names.insert(merged_path_names.end(), this->second_path_names.begin(), this->second_path_names.end());
-    GBWT merged = buildGBWT<GBWT>(merged_paths, merged_path_names, bidirectional);
-
-    size_t subgraphs = 2;
-    std::vector<GBWT> parts = merged.split(subgraphs, [&](node_type node) -> size_type
+    for(bool metadata : { false, true })
     {
-      size_type id = Node::id(node);
-      if(this->first_ids.find(id) != this->first_ids.end()) { return 0; }
-      if(this->second_ids.find(id) != this->second_ids.end()) { return 1; }
-      return subgraphs;
-    });
-    ASSERT_EQ(parts.size(), subgraphs) << "Wrong number of subgraph indexes in " << test_case_name;
+      std::string test_case = this->testCaseName(bidirectional, metadata);
+      index_type source = this->buildIndex(bidirectional, metadata);
+      source.tags.set("comment", "file conversion test");
 
-    GBWT first_truth = buildGBWT<GBWT>(this->first_paths, this->first_path_names, bidirectional);
-    GBWT second_truth = buildGBWT<GBWT>(this->second_paths, this->second_path_names, bidirectional);
-
-    std::string first_name(test_case_name); first_name += " (first)";
-    compareGBWTs(parts[0], first_truth, first_name);
-    std::string second_name(test_case_name); second_name += " (second)";
-    compareGBWTs(parts[1], second_truth, second_name);
-  }
-}
-
-TEST_F(MergeSplitTest, SplitSingle)
-{
-  for(const auto& test_case : { std::make_pair(false, "unidirectional"), std::make_pair(true, "bidirectional") })
-  {
-    bool bidirectional = test_case.first;
-    const std::string& test_case_name = test_case.second;
-    size_t subgraphs = 1;
-    auto node_to_subgraph = [&](node_type node) -> size_type
-    {
-      size_type id = Node::id(node);
-      if(this->first_ids.find(id) != this->first_ids.end()) { return 0; }
-      if(this->second_ids.find(id) != this->second_ids.end()) { return 1; }
-      return 2;
-    };
-
-    std::vector<vector_type> merged_paths = this->first_paths;
-    merged_paths.insert(merged_paths.end(), this->second_paths.begin(), this->second_paths.end());
-    std::vector<FullPathName> merged_path_names = this->first_path_names;
-    merged_path_names.insert(merged_path_names.end(), this->second_path_names.begin(), this->second_path_names.end());
-    GBWT merged = buildGBWT<GBWT>(merged_paths, merged_path_names, bidirectional);
-
-    std::vector<GBWT> truths;
-    truths.push_back(buildGBWT<GBWT>(this->first_paths, this->first_path_names, bidirectional));
-    truths.push_back(buildGBWT<GBWT>(this->second_paths, this->second_path_names, bidirectional));
-
-    for(node_type part : { 0, 1 })
-    {
-      std::string name(test_case_name); name += " (part " + std::to_string(part) + ")";
-      std::vector<GBWT> parts = merged.split(subgraphs, [&](node_type node) -> size_type
+      for(bool simple_sds : { false, true })
       {
-        return (node_to_subgraph(node) == part ? 0 : 1);
-      });
-      ASSERT_EQ(parts.size(), subgraphs) << "Wrong number of subgraph indexes in " << name;
-      compareGBWTs(parts[0], truths[part], name);
+        std::string format = (simple_sds ? "Simple-SDS" : "SDSL");
+        std::string name = format + ": " + test_case;
+
+        // Serialize the source index and load it back.
+        std::string filename = TempFile::getName("gbwt");
+        if(simple_sds) { sdsl::simple_sds::serialize_to(source, filename); }
+        else { sdsl::store_to_file(source, filename); }
+        index_type loaded;
+        if(simple_sds) { sdsl::simple_sds::load_from(loaded, filename); }
+        else { sdsl::load_from_file(loaded, filename); }
+        TempFile::remove(filename);
+
+        // Converting the loaded index must give the same result as converting
+        // the original index directly.
+        other_type converted(loaded);
+        other_type direct(source);
+        compareGBWTs(GBWT(converted), GBWT(direct), name);
+        checkSameStatistics(source, converted, name);
+        checkIndex(converted, this->paths, this->path_names, bidirectional, metadata, name);
+
+        // Serialize the converted index, load it back, and convert back to the
+        // source type. The result must reproduce the source index.
+        std::string filename2 = TempFile::getName("gbwt");
+        if(simple_sds) { sdsl::simple_sds::serialize_to(converted, filename2); }
+        else { sdsl::store_to_file(converted, filename2); }
+        other_type loaded2;
+        if(simple_sds) { sdsl::simple_sds::load_from(loaded2, filename2); }
+        else { sdsl::load_from_file(loaded2, filename2); }
+        TempFile::remove(filename2);
+
+        index_type roundtrip(loaded2);
+        compareGBWTs(GBWT(roundtrip), GBWT(source), "round trip, " + name);
+      }
     }
   }
 }
