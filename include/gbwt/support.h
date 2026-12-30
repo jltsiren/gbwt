@@ -3,6 +3,7 @@
 
 #include <gbwt/files.h>
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string_view>
@@ -67,12 +68,160 @@ void reversePath(const vector_type& path, text_type& output, size_type& tail);
 
 rank_type edgeTo(node_type to, const std::vector<edge_type>& outgoing);
 
+//------------------------------------------------------------------------------
+
+/*
+  A sorted list of edges stored as (node, offset) pairs.
+
+  If there are at most SMALL_CAPACITY edges, they are stored inline in a sorted array.
+  Larger edge sets are stored as a heap-allocated ordered map from node to offset.
+  The list is always sorted by node identifier.
+
+  The small array and the map pointer are overlaid in a union to minimize size.
+  The high bit of size_flag indicates the large representation; the low 31 bits
+  store the number of edges in the small representation.
+*/
+
+class EdgeList
+{
+public:
+  constexpr static size_type SMALL_CAPACITY = 3;
+
+  typedef gbwt::size_type size_type;
+
+  EdgeList() : size_flag(0) { this->rep.small_edges = {}; }
+
+  ~EdgeList() { if(this->isLarge()) { delete this->rep.large_edges; } }
+
+  EdgeList(const EdgeList& source);
+  EdgeList(EdgeList&& source) noexcept;
+  EdgeList& operator=(const EdgeList& source);
+  EdgeList& operator=(EdgeList&& source) noexcept;
+
+  size_type size() const { return (this->isLarge() ? this->largeMap().size() : this->smallSize()); }
+  bool empty() const { return (this->size() == 0); }
+
+  void clear()
+  {
+    if(this->isLarge()) { delete this->rep.large_edges; this->rep.large_edges = nullptr; }
+    this->size_flag = 0;
+  }
+
+  void swap(EdgeList& another) noexcept
+  {
+    if(this != &another)
+    {
+      EdgeList temp = std::move(*this);
+      *this = std::move(another);
+      another = std::move(temp);
+    }
+  }
+
+  // Increments the offset in the given edge by the given amount.
+  // Returns the offset before the increment, or 0 if the edge did not exist.
+  // Inserts a new edge if it does not already exist.
+  size_type increment(node_type node, size_type amount);
+
+  // Returns the offset in the given edge, or 0 if it does not exist.
+  size_type get(node_type node) const;
+
+  // Returns a pointer to the offset in the given edge, or nullptr if it does not exist.
+#ifdef GBWT_SAVE_MEMORY
+  short_type* getMut(node_type node);
+#else
+  size_type* getMut(node_type node);
+#endif
+
+  // Sets the offset of the outgoing edge to the given node.
+  // Does nothing if the edge does not exist.
+  void set(node_type node, size_type offset);
+
+  bool contains(node_type node) const;
+
+  // Returns the edges as a sorted vector.
+  std::vector<edge_type> toVector() const;
+
+  // Replaces the contents with the given sorted vector of edges.
+  void fromVector(const std::vector<edge_type>& edges);
+
+  // Iteration in sorted order by node.
+  class const_iterator
+  {
+  public:
+    const_iterator(const EdgeList& parent, bool is_begin) : parent(parent)
+    {
+      if(parent.isLarge())
+      {
+        this->map_iter = (is_begin ? parent.largeMap().begin() : parent.largeMap().end());
+      }
+      else
+      {
+        this->index = (is_begin ? 0 : parent.smallSize());
+      }
+    }
+
+    edge_type operator*() const
+    {
+      if(this->parent.isLarge()) { return edge_type(this->map_iter->first, this->map_iter->second); }
+      return this->parent.rep.small_edges[this->index];
+    }
+    const_iterator& operator++()
+    {
+      if(this->parent.isLarge()) { ++this->map_iter; }
+      else { ++this->index; }
+      return *this;
+    }
+    bool operator!=(const const_iterator& another) const { return !(*this == another); }
+    bool operator==(const const_iterator& another) const
+    {
+      if(this->parent.isLarge()) { return (this->map_iter == another.map_iter); }
+      return (this->index == another.index);
+    }
+
+  private:
+    const EdgeList& parent;
+    size_type       index = 0;
+    std::map<short_type, short_type>::const_iterator map_iter;
+  };
+
+  const_iterator begin() const { return const_iterator(*this, true); }
+  const_iterator end() const { return const_iterator(*this, false); }
+
+private:
+  constexpr static short_type LARGE_FLAG = 0x80000000;
+  constexpr static short_type SIZE_MASK  = 0x7FFFFFFF;
+
+  bool isLarge() const { return (this->size_flag & LARGE_FLAG) != 0; }
+  short_type smallSize() const { return this->size_flag & SIZE_MASK; }
+  void setSmallSize(short_type s) { this->size_flag = (this->size_flag & LARGE_FLAG) | (s & SIZE_MASK); }
+  void setLarge() { this->size_flag |= LARGE_FLAG; }
+
+  std::map<short_type, short_type>& largeMap() { return *(this->rep.large_edges); }
+  const std::map<short_type, short_type>& largeMap() const { return *(this->rep.large_edges); }
+
+  // Converts from small to large representation.
+  void convertToLarge();
+
+  short_type size_flag;
+
+  union Rep
+  {
+    std::array<edge_type, SMALL_CAPACITY>    small_edges;
+    std::map<short_type, short_type>*        large_edges;
+    Rep() : small_edges{} {}
+    ~Rep() {}
+  } rep;
+};
+
+//------------------------------------------------------------------------------
+
 struct DynamicRecord
 {
   typedef gbwt::size_type size_type;
 
   size_type                body_size;
-  std::vector<edge_type>   incoming, outgoing;
+  EdgeList                 incoming, outgoing;
+  // BWT runs as (node, length) pairs. The node is the destination node, not an outrank.
   std::vector<run_type>    body;
   std::vector<sample_type> ids;
 
@@ -92,10 +241,7 @@ struct DynamicRecord
 
 //------------------------------------------------------------------------------
 
-  // Sort the outgoing edges if they are not sorted.
-  void recode();
-
-  // Remove outgoing edges that are not used and recode the body.
+  // Remove outgoing edges that are not used in the body.
   void removeUnusedEdges();
 
   // Write the compressed representation.
@@ -133,45 +279,19 @@ struct DynamicRecord
 
 //------------------------------------------------------------------------------
 
-  bool hasEdge(node_type to) const;
+  bool hasEdge(node_type to) const { return this->outgoing.contains(to); }
 
-  // Maps successor nodes to outranks.
-  rank_type edgeTo(node_type to) const { return gbwt::edgeTo(to, this->outgoing); }
-
-  // This version works when the edges are not sorted.
-  rank_type edgeToLinear(node_type to) const;
-
-  // These assume that 'outrank' is a valid outgoing edge.
-  node_type successor(rank_type outrank) const { return this->outgoing[outrank].first; }
-#ifdef GBWT_SAVE_MEMORY
-  short_type& offset(rank_type outrank) { return this->outgoing[outrank].second; }
-#else
-  size_type& offset(rank_type outrank) { return this->outgoing[outrank].second; }
-#endif
-  size_type offset(rank_type outrank) const { return this->outgoing[outrank].second; }
-
-//------------------------------------------------------------------------------
-
-  // These assume that 'inrank' is a valid incoming edge.
-  node_type predecessor(rank_type inrank) const { return this->incoming[inrank].first; }
-#ifdef GBWT_SAVE_MEMORY
-  short_type& count(rank_type inrank) { return this->incoming[inrank].second; }
-#else
-  size_type& count(rank_type inrank) { return this->incoming[inrank].second; }
-#endif
-  size_type count(rank_type inrank) const { return this->incoming[inrank].second; }
-
-  // The sum of count(inrank) for all 'inrank' with predecessor(inrank) < 'from'.
+  // The sum of offsets for all incoming edges with source node < 'from'.
   size_type countBefore(node_type from) const;
 
-  // The sum of count(inrank) for all 'inrank' with predecessor(inrank) <= 'from'.
+  // The sum of offsets for all incoming edges with source node <= 'from'.
   size_type countUntil(node_type from) const;
 
   // Increment the count of the incoming edge from 'from'.
-  void increment(node_type from);
+  void increment(node_type from) { this->incoming.increment(from, 1); }
 
   // Add a new incoming edge.
-  void addIncoming(edge_type inedge);
+  void addIncoming(edge_type inedge) { this->incoming.increment(inedge.first, inedge.second); }
 
 //------------------------------------------------------------------------------
 

@@ -61,8 +61,8 @@ endif
 
 CXX_FLAGS=$(MY_CXX_FLAGS) $(PARALLEL_FLAGS) $(MY_CXX_OPT_FLAGS) $(INCLUDES)
 
-HEADERS=$(wildcard $(MAIN_DIR)/include/gbwt/*.h)
-PROGRAMS=test_utils test_support test_metadata test_gbwt test_bwtmerge test_queries test_sequence_locate test_variants
+HEADERS=$(wildcard $(MAIN_DIR)/include/gbwt/*.h) test_common.h
+PROGRAMS=test_utils test_support test_metadata test_gbwt test_bwtmerge test_queries test_construction test_fast_locate test_sequence_locate test_variants
 
 .PHONY: all clean test
 all:$(PROGRAMS)

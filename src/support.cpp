@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <unordered_set>
+#include <iterator>
 
 namespace gbwt
 {
@@ -65,6 +66,228 @@ edgeTo(node_type to, const std::vector<edge_type>& outgoing)
   return outgoing.size();
 }
 
+//------------------------------------------------------------------------------
+
+EdgeList::EdgeList(const EdgeList& source) : size_flag(source.size_flag)
+{
+  if(source.isLarge())
+  {
+    this->rep.large_edges = new std::map<short_type, short_type>(source.largeMap());
+  }
+  else
+  {
+    this->rep.small_edges = source.rep.small_edges;
+  }
+}
+
+EdgeList::EdgeList(EdgeList&& source) noexcept : size_flag(source.size_flag)
+{
+  if(source.isLarge())
+  {
+    this->rep.large_edges = source.rep.large_edges;
+    source.rep.large_edges = nullptr;
+    source.size_flag = 0;
+  }
+  else
+  {
+    this->rep.small_edges = source.rep.small_edges;
+  }
+}
+
+EdgeList&
+EdgeList::operator=(const EdgeList& source)
+{
+  if(this != &source)
+  {
+    if(this->isLarge()) { delete this->rep.large_edges; }
+    this->size_flag = source.size_flag;
+    if(source.isLarge())
+    {
+      this->rep.large_edges = new std::map<short_type, short_type>(source.largeMap());
+    }
+    else
+    {
+      this->rep.small_edges = source.rep.small_edges;
+    }
+  }
+  return *this;
+}
+
+EdgeList&
+EdgeList::operator=(EdgeList&& source) noexcept
+{
+  if(this != &source)
+  {
+    if(this->isLarge()) { delete this->rep.large_edges; }
+    this->size_flag = source.size_flag;
+    if(source.isLarge())
+    {
+      this->rep.large_edges = source.rep.large_edges;
+      source.rep.large_edges = nullptr;
+      source.size_flag = 0;
+    }
+    else
+    {
+      this->rep.small_edges = source.rep.small_edges;
+    }
+  }
+  return *this;
+}
+
+void
+EdgeList::convertToLarge()
+{
+  // Save the small edges before the union is overwritten.
+  std::array<edge_type, SMALL_CAPACITY> saved_edges;
+  short_type saved_size = this->smallSize();
+  for(short_type i = 0; i < saved_size; i++) { saved_edges[i] = this->rep.small_edges[i]; }
+
+  this->rep.large_edges = new std::map<short_type, short_type>();
+  for(short_type i = 0; i < saved_size; i++)
+  {
+    (*(this->rep.large_edges))[saved_edges[i].first] = saved_edges[i].second;
+  }
+  this->setLarge();
+}
+
+size_type
+EdgeList::increment(node_type node, size_type amount)
+{
+  short_type short_node = static_cast<short_type>(node);
+  if(!(this->isLarge()))
+  {
+    short_type sz = this->smallSize();
+    // Search the small array.
+    for(short_type i = 0; i < sz; i++)
+    {
+      if(this->rep.small_edges[i].first == short_node)
+      {
+        short_type old = this->rep.small_edges[i].second;
+        this->rep.small_edges[i].second += static_cast<short_type>(amount);
+        return old;
+      }
+    }
+    // Insert a new edge in sorted position.
+    if(sz < SMALL_CAPACITY)
+    {
+      size_type pos = sz;
+      while(pos > 0 && this->rep.small_edges[pos - 1].first > short_node)
+      {
+        this->rep.small_edges[pos] = this->rep.small_edges[pos - 1];
+        pos--;
+      }
+      this->rep.small_edges[pos] = edge_type(short_node, static_cast<short_type>(amount));
+      this->setSmallSize(sz + 1);
+      return 0;
+    }
+    // Convert to large representation.
+    this->convertToLarge();
+  }
+  auto iter = this->largeMap().find(short_node);
+  if(iter != this->largeMap().end())
+  {
+    short_type old = iter->second;
+    iter->second += static_cast<short_type>(amount);
+    return old;
+  }
+  this->largeMap()[short_node] = static_cast<short_type>(amount);
+  return 0;
+}
+
+size_type
+EdgeList::get(node_type node) const
+{
+  short_type short_node = static_cast<short_type>(node);
+  if(!(this->isLarge()))
+  {
+    short_type sz = this->smallSize();
+    for(short_type i = 0; i < sz; i++)
+    {
+      if(this->rep.small_edges[i].first == short_node) { return this->rep.small_edges[i].second; }
+    }
+    return 0;
+  }
+  auto iter = this->largeMap().find(short_node);
+  return (iter != this->largeMap().end() ? iter->second : 0);
+}
+
+#ifdef GBWT_SAVE_MEMORY
+short_type*
+#else
+size_type*
+#endif
+EdgeList::getMut(node_type node)
+{
+  short_type short_node = static_cast<short_type>(node);
+  if(!(this->isLarge()))
+  {
+    short_type sz = this->smallSize();
+    for(short_type i = 0; i < sz; i++)
+    {
+      if(this->rep.small_edges[i].first == short_node) { return &(this->rep.small_edges[i].second); }
+    }
+    return nullptr;
+  }
+  auto iter = this->largeMap().find(short_node);
+  return (iter != this->largeMap().end() ? &(iter->second) : nullptr);
+}
+
+void
+EdgeList::set(node_type node, size_type offset)
+{
+#ifdef GBWT_SAVE_MEMORY
+  short_type* target = this->getMut(node);
+  if(target != nullptr) { *target = static_cast<short_type>(offset); }
+#else
+  size_type* target = this->getMut(node);
+  if(target != nullptr) { *target = offset; }
+#endif
+}
+
+bool
+EdgeList::contains(node_type node) const
+{
+  short_type short_node = static_cast<short_type>(node);
+  if(!(this->isLarge()))
+  {
+    short_type sz = this->smallSize();
+    for(short_type i = 0; i < sz; i++)
+    {
+      if(this->rep.small_edges[i].first == short_node) { return true; }
+    }
+    return false;
+  }
+  return (this->largeMap().find(short_node) != this->largeMap().end());
+}
+
+std::vector<edge_type>
+EdgeList::toVector() const
+{
+  std::vector<edge_type> result;
+  result.reserve(this->size());
+  for(edge_type edge : *this) { result.push_back(edge); }
+  return result;
+}
+
+void
+EdgeList::fromVector(const std::vector<edge_type>& edges)
+{
+  this->clear();
+  if(edges.size() <= SMALL_CAPACITY)
+  {
+    for(size_type i = 0; i < edges.size(); i++) { this->rep.small_edges[i] = edges[i]; }
+    this->setSmallSize(static_cast<short_type>(edges.size()));
+  }
+  else
+  {
+    this->rep.large_edges = new std::map<short_type, short_type>();
+    for(edge_type edge : edges) { (*(this->rep.large_edges))[edge.first] = edge.second; }
+    this->setLarge();
+  }
+}
+
+//------------------------------------------------------------------------------
+
 DynamicRecord::DynamicRecord() :
   body_size(0)
 {
@@ -96,7 +319,7 @@ DynamicRecord::runs() const
   std::pair<size_type, size_type> result(this->body.size(), 0);
   for(run_type run : this->body)
   {
-    result.second += (this->successor(run.first) == ENDMARKER ? run.second : 1);
+    result.second += (run.first == ENDMARKER ? run.second : 1);
   }
   return result;
 }
@@ -104,44 +327,19 @@ DynamicRecord::runs() const
 //------------------------------------------------------------------------------
 
 void
-DynamicRecord::recode()
-{
-  if(this->empty()) { return; }
-
-  bool sorted = true;
-  for(rank_type outrank = 1; outrank < this->outdegree(); outrank++)
-  {
-    if(this->successor(outrank) < this->successor(outrank - 1)) { sorted = false; break; }
-  }
-  if(sorted) { return; }
-
-  for(run_type& run : this->body) { run.first = this->successor(run.first); }
-  sequentialSort(this->outgoing.begin(), this->outgoing.end());
-  for(run_type& run : this->body) { run.first = this->edgeTo(run.first); }
-}
-
-void
 DynamicRecord::removeUnusedEdges()
 {
-  // Determine which edges are used and replace the outranks with node identifiers.
-  std::vector<bool> used(this->outdegree(), false);
-  for(run_type& run : this->body)
-  {
-    used[run.first] = true;
-    run.first = this->successor(run.first);
-  }
+  // Determine which edges are used. Body runs already use node identifiers.
+  std::unordered_set<short_type> used;
+  for(run_type run : this->body) { used.insert(run.first); }
 
-  // Remove unused edges.
-  size_type tail = 0;
-  for(size_type i = 0; i < this->outdegree(); i++)
+  // Keep only the used edges.
+  std::vector<edge_type> kept;
+  for(edge_type edge : this->outgoing)
   {
-    this->outgoing[tail] = this->outgoing[i];
-    if(used[i]) { tail++; }
+    if(used.find(edge.first) != used.end()) { kept.push_back(edge); }
   }
-  this->outgoing.resize(tail);
-
-  // Recode the body.
-  for(run_type& run : this->body) { run.first = this->edgeTo(run.first); }
+  this->outgoing.fromVector(kept);
 }
 
 void
@@ -157,48 +355,20 @@ DynamicRecord::writeBWT(std::vector<byte_type>& data) const
     ByteCode::write(data, outedge.second);
   }
 
-  // Write the body.
+  // Write the body, converting node identifiers to outranks.
   if(this->outdegree() > 0)
   {
+    std::vector<edge_type> outgoing = this->outgoing.toVector();
     Run encoder(this->outdegree());
-    for(run_type run : this->body) { encoder.write(data, run); }
-  }
-}
-//------------------------------------------------------------------------------
-
-template<class Array>
-edge_type LFLoop(Array& result, const std::vector<edge_type>& body, size_type i, range_type& run, size_type& run_id)
-{
-  rank_type last_edge = 0;
-  size_type offset = 0;
-  size_type runs_seen = 0;
-  for(size_type j = 0; j < body.size(); j++)
-  {
-    run_type curr = body[j];
-    last_edge = curr.first;
-    result[curr.first].second += curr.second;
-    offset += curr.second;
-    runs_seen += (result[curr.first].first == ENDMARKER ? curr.second : 1);
-    if(offset > i)
+    for(run_type run : this->body)
     {
-      if(result[curr.first].first == ENDMARKER)
-      {
-        run.first = run.second = i;
-        run_id = runs_seen - (offset - i);
-      }
-      else
-      {
-        run.first = offset - curr.second;
-        run.second = offset - 1;
-        run_id = runs_seen - 1;
-      }
-      break;
+      rank_type outrank = gbwt::edgeTo(run.first, outgoing);
+      encoder.write(data, run_type(outrank, run.second));
     }
   }
-
-  result[last_edge].second -= (offset - i);
-  return result[last_edge];
 }
+
+//------------------------------------------------------------------------------
 
 edge_type
 DynamicRecord::LF(size_type i) const
@@ -211,15 +381,16 @@ DynamicRecord::LF(size_type i) const
 size_type
 DynamicRecord::offsetTo(node_type to, size_type i) const
 {
-  size_type outrank = this->edgeTo(to);
-  if(outrank >= this->outdegree() || this->offset(outrank) > i) { return invalid_offset(); }
+  if(!(this->outgoing.contains(to))) { return invalid_offset(); }
+  size_type edge_offset = this->outgoing.get(to);
+  if(edge_offset > i) { return invalid_offset(); }
 
   // Find the occurrence of `to` of rank `i`.
-  size_type rank = this->offset(outrank), offset = 0;
+  size_type rank = edge_offset, offset = 0;
   for(run_type run : this->body)
   {
     offset += run.second;
-    if(run.first != outrank) { continue; }
+    if(run.first != to) { continue; }
     rank += run.second;
     if(rank > i) { return offset - (rank - i); }
   }
@@ -231,17 +402,35 @@ DynamicRecord::LF(size_type i, range_type& run, size_type& run_id) const
 {
   if(i >= this->size()) { return invalid_edge(); }
 
-  if(this->outdegree() <= MAX_OUTDEGREE_FOR_ARRAY)
+  // Track ranks for each successor node using an EdgeList copy.
+  EdgeList ranks = this->outgoing;
+  size_type offset = 0;
+  size_type runs_seen = 0;
+
+  for(run_type curr : this->body)
   {
-    edge_type result[MAX_OUTDEGREE_FOR_ARRAY];
-    for(size_type i = 0; i < this->outdegree(); i++) { result[i] = this->outgoing[i]; }
-    return LFLoop(result, this->body, i, run, run_id);
+    size_type old_rank = ranks.increment(curr.first, curr.second);
+    offset += curr.second;
+    runs_seen += (curr.first == ENDMARKER ? curr.second : 1);
+    if(offset > i)
+    {
+      size_type rank = old_rank + curr.second - (offset - i);
+      if(curr.first == ENDMARKER)
+      {
+        run.first = run.second = i;
+        run_id = runs_seen - (offset - i);
+      }
+      else
+      {
+        run.first = offset - curr.second;
+        run.second = offset - 1;
+        run_id = runs_seen - 1;
+      }
+      return edge_type(curr.first, rank);
+    }
   }
-  else
-  {
-    std::vector<edge_type> result(this->outgoing);
-    return LFLoop(result, this->body, i, run, run_id);
-  }
+
+  return invalid_edge(); // Should not happen if i < size().
 }
 
 edge_type
@@ -257,45 +446,44 @@ DynamicRecord::runLF(size_type i, size_type& run_end) const
 // run is *(--iter); offset and result are for the beginning of the run at iter.
 size_type
 LFLoop(std::vector<run_type>::const_iterator& iter, std::vector<run_type>::const_iterator end,
-       size_type i, rank_type outrank, run_type& run, size_type& offset, size_type& result)
+       size_type i, node_type to, run_type& run, size_type& offset, size_type& result)
 {
   while(iter != end && offset < i)
   {
     run = *iter; ++iter;
     offset += run.second;
-    if(run.first == outrank) { result += run.second; }
+    if(run.first == to) { result += run.second; }
   }
-  return result - (run.first == outrank ? offset - i : 0);
+  return result - (run.first == to ? offset - i : 0);
 }
 
 size_type
 DynamicRecord::LF(size_type i, node_type to) const
 {
-  rank_type outrank = this->edgeTo(to);
-  if(outrank >= this->outdegree()) { return invalid_offset(); }
+  if(!(this->outgoing.contains(to))) { return invalid_offset(); }
+  size_type result = this->outgoing.get(to);
 
   std::vector<run_type>::const_iterator iter = this->body.begin();
   run_type run(0, 0);
-  size_type offset = 0, result = this->offset(outrank);
+  size_type offset = 0;
 
-  return LFLoop(iter, this->body.end(), i, outrank, run, offset, result);
+  return LFLoop(iter, this->body.end(), i, to, run, offset, result);
 }
 
 range_type
 DynamicRecord::LF(range_type range, node_type to) const
 {
   if(Range::empty(range)) { return Range::empty_range(); }
-
-  rank_type outrank = this->edgeTo(to);
-  if(outrank >= this->outdegree()) { return Range::empty_range(); }
+  if(!(this->outgoing.contains(to))) { return Range::empty_range(); }
+  size_type result = this->outgoing.get(to);
 
   std::vector<run_type>::const_iterator iter = this->body.begin();
   run_type run(0, 0);
-  size_type offset = 0, result = this->offset(outrank);
+  size_type offset = 0;
 
   // [LF(range.first, to), LF(range.second + 1, to) - 1].
-  range.first = LFLoop(iter, this->body.end(), range.first, outrank, run, offset, result);
-  range.second = LFLoop(iter, this->body.end(), range.second + 1, outrank, run, offset, result) - 1;
+  range.first = LFLoop(iter, this->body.end(), range.first, to, run, offset, result);
+  range.second = LFLoop(iter, this->body.end(), range.second + 1, to, run, offset, result) - 1;
   return range;
 }
 
@@ -303,35 +491,39 @@ range_type
 DynamicRecord::bdLF(range_type range, node_type to, size_type& reverse_offset) const
 {
   if(Range::empty(range)) { return Range::empty_range(); }
-
-  rank_type outrank = this->edgeTo(to);
-  if(outrank >= this->outdegree()) { return Range::empty_range(); }
+  if(!(this->outgoing.contains(to))) { return Range::empty_range(); }
+  size_type result = this->outgoing.get(to);
 
   // sp = LF(range.first, to)
   std::vector<run_type>::const_iterator iter = this->body.begin();
   run_type run(0, 0);
-  size_type offset = 0, result = this->offset(outrank);
-  size_type sp = LFLoop(iter, this->body.end(), range.first, outrank, run, offset, result);
+  size_type offset = 0;
+  size_type sp = LFLoop(iter, this->body.end(), range.first, to, run, offset, result);
 
   /*
     Count the number of occurrences of nodes x in the query range, where
     Node::reverse(x) < Node::reverse(to), and store it in reverse_offset.
 
-    1. In the easy case, there are no edges to Node::reverse(to), so we only compute
-       the occurrences < outrank.
-    2. If there are edges to Node::reverse(to) and to is in forward orientation, we
-       count the occurrences <= reverse_rank except those of outrank.
-    3. If there are edges to Node::reverse(to), and to is in reverse orientation, we
-       count the occurrences < reverse_rank < outrank.
+    Because the outgoing edges are sorted by node identifier, comparing
+    outranks is equivalent to comparing node identifiers. We translate the
+    outrank-based logic to node-based comparisons:
+
+    1. No edge to Node::reverse(to): count occurrences with node < to.
+    2. Edge to Node::reverse(to) exists, to is forward: count occurrences
+       with node <= Node::reverse(to), then subtract those with node == to.
+    3. Edge to Node::reverse(to) exists, to is reverse: count occurrences
+       with node < Node::reverse(to).
   */
-  rank_type reverse_rank = this->edgeTo(Node::reverse(to));
+  node_type reverse_node = Node::reverse(to);
   bool subtract_equal = false;
-  if(reverse_rank >= this->outdegree()) { reverse_rank = outrank; }
-  else if(!Node::is_reverse(to)) { reverse_rank++; subtract_equal = true; }
+  bool inclusive = false;
+  if(!(this->outgoing.contains(reverse_node))) { reverse_node = to; }
+  else if(!Node::is_reverse(to)) { inclusive = true; subtract_equal = true; }
 
   // Previous run may go past range.first.
-  size_type equal = (run.first == outrank ? offset - range.first : 0);
-  reverse_offset = (run.first < reverse_rank ? offset - range.first : 0);
+  size_type equal = (run.first == to ? offset - range.first : 0);
+  if(inclusive) { reverse_offset = (run.first <= reverse_node ? offset - range.first : 0); }
+  else          { reverse_offset = (run.first < reverse_node ? offset - range.first : 0); }
 
   // ep + 1 = LF(range.second + 1, to)
   range.second++;
@@ -339,13 +531,27 @@ DynamicRecord::bdLF(range_type range, node_type to, size_type& reverse_offset) c
   {
     run = *iter; ++iter;
     offset += run.second;
-    if(run.first == outrank) { equal += run.second; }
-    if(run.first < reverse_rank) { reverse_offset += run.second; }
+    if(run.first == to) { equal += run.second; }
+    if(inclusive)
+    {
+      if(run.first <= reverse_node) { reverse_offset += run.second; }
+    }
+    else
+    {
+      if(run.first < reverse_node) { reverse_offset += run.second; }
+    }
   }
 
   // Last run may go past range.second.
-  if(run.first == outrank) { equal -= (offset - range.second); }
-  if(run.first < reverse_rank) { reverse_offset -= (offset - range.second); }
+  if(run.first == to) { equal -= (offset - range.second); }
+  if(inclusive)
+  {
+    if(run.first <= reverse_node) { reverse_offset -= (offset - range.second); }
+  }
+  else
+  {
+    if(run.first < reverse_node) { reverse_offset -= (offset - range.second); }
+  }
 
   if(subtract_equal) { reverse_offset -= equal; }
   return range_type(sp, sp + equal - 1);
@@ -360,32 +566,10 @@ DynamicRecord::operator[](size_type i) const
   for(run_type run : this->body)
   {
     offset += run.second;
-    if(offset > i) { return this->successor(run.first); }
+    if(offset > i) { return run.first; }
   }
 
   return ENDMARKER;
-}
-
-//------------------------------------------------------------------------------
-
-bool
-DynamicRecord::hasEdge(node_type to) const
-{
-  for(rank_type outrank = 0; outrank < this->outdegree(); outrank++)
-  {
-    if(this->successor(outrank) == to) { return true; }
-  }
-  return false;
-}
-
-rank_type
-DynamicRecord::edgeToLinear(node_type to) const
-{
-  for(rank_type outrank = 0; outrank < this->outdegree(); outrank++)
-  {
-    if(this->successor(outrank) == to) { return outrank; }
-  }
-  return this->outdegree();
 }
 
 //------------------------------------------------------------------------------
@@ -394,9 +578,10 @@ size_type
 DynamicRecord::countBefore(node_type from) const
 {
   size_type result = 0;
-  for(rank_type inrank = 0; inrank < this->indegree() && this->predecessor(inrank) < from; inrank++)
+  for(edge_type inedge : this->incoming)
   {
-    result += this->count(inrank);
+    if(inedge.first >= from) { break; }
+    result += inedge.second;
   }
   return result;
 }
@@ -405,28 +590,12 @@ size_type
 DynamicRecord::countUntil(node_type from) const
 {
   size_type result = 0;
-  for(rank_type inrank = 0; inrank < this->indegree() && this->predecessor(inrank) <= from; inrank++)
+  for(edge_type inedge : this->incoming)
   {
-    result += this->count(inrank);
+    if(inedge.first > from) { break; }
+    result += inedge.second;
   }
   return result;
-}
-
-void
-DynamicRecord::increment(node_type from)
-{
-  for(rank_type inrank = 0; inrank < this->indegree(); inrank++)
-  {
-    if(this->predecessor(inrank) == from) { this->count(inrank)++; return; }
-  }
-  this->addIncoming(edge_type(from, 1));
-}
-
-void
-DynamicRecord::addIncoming(edge_type inedge)
-{
-  this->incoming.push_back(inedge);
-  sequentialSort(this->incoming.begin(), this->incoming.end());
 }
 
 //------------------------------------------------------------------------------
@@ -450,8 +619,8 @@ operator<<(std::ostream& out, const DynamicRecord& record)
       << run_counts.first << " concrete / " << run_counts.second << " logical runs, "
       << "indegree " << record.indegree()
       << ", outdegree " << record.outdegree()
-      << ", incoming = " << record.incoming
-      << ", outgoing = " << record.outgoing
+      << ", incoming = " << record.incoming.toVector()
+      << ", outgoing = " << record.outgoing.toVector()
       << ", body = " << record.body
       << ", ids = " << record.ids << ")";
 
@@ -781,15 +950,23 @@ DecompressedRecord::~DecompressedRecord()
 }
 
 DecompressedRecord::DecompressedRecord(const DynamicRecord& source) :
-  outgoing(source.outgoing), after(source.outgoing), body()
+  outgoing(source.outgoing.toVector()), after(source.outgoing.toVector()), body()
 {
+  // Build a map from node identifier to index in the outgoing edge array.
+  std::unordered_map<short_type, size_type> node_to_index;
+  for(size_type i = 0; i < this->after.size(); i++)
+  {
+    node_to_index[this->after[i].first] = i;
+  }
+
   this->body.reserve(source.size());
   for(run_type run : source.body)
   {
+    size_type idx = node_to_index[run.first];
     for(size_type i = 0; i < run.second; i++)
     {
-      this->body.push_back(this->after[run.first]);
-      this->after[run.first].second++;
+      this->body.push_back(this->after[idx]);
+      this->after[idx].second++;
     }
   }
 }
@@ -822,9 +999,11 @@ DecompressedRecord::split(size_type subgraphs, const std::vector<size_type>& com
     if(to < subgraphs)
     {
       result[to].body_size += (limit - start);
-      rank_type outrank = result[to].edgeToLinear(next.first);
-      if(outrank >= result[to].outdegree()) { result[to].outgoing.push_back(next); }
-      result[to].body.push_back(run_type(outrank, limit - start));
+      if(!(result[to].outgoing.contains(next.first)))
+      {
+        result[to].outgoing.increment(next.first, next.second);
+      }
+      result[to].body.push_back(run_type(next.first, limit - start));
     }
     start = limit;
   }
@@ -994,15 +1173,19 @@ RecordArray::RecordArray(const std::vector<RecordArray const*> sources, const sd
       CompressedRecord record(sources[i]->data, start, iters[i]->second);
       for(CompressedRecordIterator iter(record); !(iter.end()); ++iter)
       {
-        run_type run = *iter; run.first += merged.outdegree();
-        merged.body.push_back(run); merged.body_size += run.second;
+        // Convert outrank to node identifier.
+        node_type node = record.successor(iter->first);
+        merged.body.push_back(run_type(node, iter->second));
+        merged.body_size += iter->second;
       }
       for(edge_type outedge : record.outgoing)
       {
-        merged.outgoing.push_back(outedge);
+        if(!(merged.outgoing.contains(outedge.first)))
+        {
+          merged.outgoing.increment(outedge.first, outedge.second);
+        }
       }
     }
-    merged.recode();
     merged.writeBWT(this->data);
   }
 
@@ -1062,7 +1245,6 @@ RecordArray::split
         headers[i]->sequences = parts[i].size();
         headers[i]->size = parts[i].size();
         offsets[i].push_back(0);
-        parts[i].recode();
         parts[i].writeBWT(bwts[i]->data);
         bwts[i]->records = 1;
       }

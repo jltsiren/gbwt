@@ -167,12 +167,13 @@ DynamicGBWT::load(std::istream& in)
     {
       DynamicRecord& current = this->bwt[comp];
       current.clear();
-      current.outgoing = record.outgoing;
+      current.outgoing.fromVector(record.outgoing);
       if(current.outdegree() > 0)
       {
         for(CompressedRecordIterator iter(record); !(iter.end()); ++iter)
         {
-          current.body.push_back(*iter);
+          node_type node = record.successor(iter->first);
+          current.body.push_back(run_type(node, iter->second));
           current.body_size += iter->second;
         }
       }
@@ -306,12 +307,13 @@ DynamicGBWT::copy(const GBWT& source)
   {
     DynamicRecord& current = this->bwt[comp];
     current.clear();
-    current.outgoing = record.outgoing;
+    current.outgoing.fromVector(record.outgoing);
     if(current.outdegree() > 0)
     {
       for(CompressedRecordIterator iter(record); !(iter.end()); ++iter)
       {
-        current.body.push_back(*iter);
+        node_type node = record.successor(iter->first);
+        current.body.push_back(run_type(node, iter->second));
         current.body_size += iter->second;
       }
     }
@@ -495,12 +497,7 @@ DynamicGBWT::forceResize(size_type new_offset, size_type new_sigma)
 void
 DynamicGBWT::recode()
 {
-  if(Verbosity::level >= Verbosity::FULL)
-  {
-    std::cerr << "DynamicGBWT::recode(): Sorting the outgoing edges" << std::endl;
-  }
-
-  for(comp_type comp = 0; comp < this->effective(); comp++) { this->bwt[comp].recode(); }
+  // No-op: edges are always sorted and body runs use node identifiers.
 }
 
 void
@@ -509,18 +506,17 @@ DynamicGBWT::rebuildIncoming()
   // Clear the existing incoming edges.
   for(comp_type comp = 0; comp < this->effective(); comp++) { this->bwt[comp].incoming.clear(); }
 
-  // Rebuild them from record bodies and outgoing edges.
+  // Rebuild them from record bodies. Body runs use node identifiers.
   for(comp_type comp = 0; comp < this->effective(); comp++)
   {
     DynamicRecord& current = this->bwt[comp];
-    std::vector<size_type> counts(current.outdegree());
-    for(run_type run : current.body) { counts[run.first] += run.second; }
-    for(rank_type outrank = 0; outrank < current.outdegree(); outrank++)
+    node_type curr_node = this->toNode(comp);
+    for(run_type run : current.body)
     {
-      if(current.successor(outrank) != ENDMARKER)
+      if(run.first != ENDMARKER)
       {
-        DynamicRecord& successor = this->record(current.successor(outrank));
-        successor.addIncoming(edge_type(this->toNode(comp), counts[outrank]));
+        DynamicRecord& successor = this->record(run.first);
+        successor.addIncoming(edge_type(curr_node, run.second));
       }
     }
   }
@@ -534,18 +530,17 @@ DynamicGBWT::rebuildOutgoing()
     node_type curr = this->toNode(comp);
     DynamicRecord& current = this->record(curr);
     size_type offset = 0;
-    for(rank_type inrank = 0; inrank < current.indegree(); inrank++)
+    for(edge_type inedge : current.incoming)
     {
-      DynamicRecord& predecessor = this->record(current.predecessor(inrank));
-      rank_type outrank = predecessor.edgeTo(curr);
-      if(outrank >= predecessor.outdegree())
+      DynamicRecord& predecessor = this->record(inedge.first);
+      if(!(predecessor.outgoing.contains(curr)))
       {
-        std::cerr << "DynamicGBWT::rebuildOutgoing(): Outgoing edge from " << current.predecessor(inrank)
+        std::cerr << "DynamicGBWT::rebuildOutgoing(): Outgoing edge from " << inedge.first
                   << " to " << curr << " not found" << std::endl;
         std::exit(EXIT_FAILURE);
       }
-      predecessor.offset(outrank) = offset;
-      offset += current.count(inrank);
+      predecessor.outgoing.set(curr, offset);
+      offset += inedge.second;
     }
   }
 }
@@ -578,42 +573,23 @@ swapBody(DynamicRecord& record, RunMerger& merger)
 */
 
 void
-updateRecords(DynamicGBWT& gbwt, std::vector<Sequence>& seqs, size_type iteration, size_type sample_interval,
-  std::unique_ptr<std::unordered_map<node_type, size_type>>& endmarker_edges)
+updateRecords(DynamicGBWT& gbwt, std::vector<Sequence>& seqs, size_type iteration, size_type sample_interval)
 {
   for(size_type i = 0; i < seqs.size(); )
   {
     node_type curr = seqs[i].curr;
     DynamicRecord& current = gbwt.record(curr);
-    RunMerger new_body(current.outdegree());
+    RunMerger new_body;
     std::vector<sample_type> new_samples;
     std::vector<run_type>::iterator iter = current.body.begin();
     std::vector<sample_type>::iterator sample_iter = current.ids.begin();
     size_type insert_count = 0;
     while(i < seqs.size() && seqs[i].curr == curr)
     {
-      // Determine the edge to the next node or add it if it does not exist.
-      rank_type outrank = 0;
-      if(curr == ENDMARKER)
+      // Ensure that the outgoing edge exists. EdgeList maintains sorted order.
+      if(!(current.outgoing.contains(seqs[i].next)))
       {
-        auto iter = endmarker_edges->find(seqs[i].next);
-        if(iter != endmarker_edges->end()) { outrank = iter->second; }
-        else
-        {
-          outrank = current.outdegree();
-          current.outgoing.push_back(edge_type(seqs[i].next, 0));
-          new_body.addEdge();
-          (*endmarker_edges)[seqs[i].next] = outrank;
-        }
-      }
-      else
-      {
-        outrank = current.edgeToLinear(seqs[i].next);
-        if(outrank >= current.outdegree())
-        {
-          current.outgoing.push_back(edge_type(seqs[i].next, 0));
-          new_body.addEdge();
-        }
+        current.outgoing.increment(seqs[i].next, 0);
       }
       // Add old runs until 'offset'.
       while(new_body.size() < seqs[i].offset)
@@ -636,8 +612,8 @@ updateRecords(DynamicGBWT& gbwt, std::vector<Sequence>& seqs, size_type iteratio
       {
         new_samples.push_back(sample_type(seqs[i].offset, seqs[i].id));
       }
-      seqs[i].offset = new_body.counts[outrank]; // rank(next) within the record.
-      new_body.insert(outrank); insert_count++;
+      seqs[i].offset = new_body.rank(seqs[i].next); // rank(next) within the record.
+      new_body.insert(seqs[i].next); insert_count++;
       if(seqs[i].next != ENDMARKER)  // The endmarker does not have incoming edges.
       {
         gbwt.record(seqs[i].next).increment(curr);
@@ -700,16 +676,16 @@ nextPosition(std::vector<Sequence>& seqs, const DynamicGBWT& source)
     node_type curr = seqs[i].curr;
     const DynamicRecord& current = source.record(curr);
     std::vector<run_type>::const_iterator iter = current.body.begin();
-    std::vector<edge_type> result(current.outgoing);
-    size_type record_offset = iter->second; result[iter->first].second += iter->second;
+    EdgeList result = current.outgoing;
+    size_type record_offset = iter->second; result.increment(iter->first, iter->second);
     while(i < seqs.size() && seqs[i].curr == curr)
     {
       while(record_offset <= seqs[i].pos)
       {
         ++iter; record_offset += iter->second;
-        result[iter->first].second += iter->second;
+        result.increment(iter->first, iter->second);
       }
-      seqs[i].pos = result[iter->first].second - (record_offset - seqs[i].pos);
+      seqs[i].pos = result.get(iter->first) - (record_offset - seqs[i].pos);
       i++;
     }
   }
@@ -743,8 +719,7 @@ sortSequences(std::vector<Sequence>& seqs)
 */
 
 void
-rebuildOffsets(DynamicGBWT& gbwt, std::vector<Sequence>& seqs,
-  std::unique_ptr<std::unordered_map<node_type, size_type>>& endmarker_edges)
+rebuildOffsets(DynamicGBWT& gbwt, std::vector<Sequence>& seqs)
 {
   node_type next = gbwt.sigma();
   for(const Sequence& seq : seqs)
@@ -755,8 +730,7 @@ rebuildOffsets(DynamicGBWT& gbwt, std::vector<Sequence>& seqs,
     for(edge_type inedge : gbwt.record(next).incoming)
     {
       DynamicRecord& predecessor = gbwt.record(inedge.first);
-      rank_type outrank = (inedge.first == ENDMARKER ? (*endmarker_edges)[next] : predecessor.edgeToLinear(next));
-      predecessor.offset(outrank) = offset;
+      predecessor.outgoing.set(next, offset);
       offset += inedge.second;
     }
   }
@@ -764,8 +738,7 @@ rebuildOffsets(DynamicGBWT& gbwt, std::vector<Sequence>& seqs,
   for(Sequence& seq : seqs)
   {
     const DynamicRecord& current = gbwt.record(seq.curr);
-    rank_type outrank = (seq.curr == ENDMARKER ? (*endmarker_edges)[seq.next] : current.edgeToLinear(seq.next));
-    seq.offset += current.offset(outrank);
+    seq.offset += current.outgoing.get(seq.next);
   }
 }
 
@@ -820,7 +793,7 @@ advancePosition(std::vector<Sequence>& seqs, const DynamicGBWT& source)
     {
       seqs[i].curr = seqs[i].next;
       while(offset <= seqs[i].pos) { ++iter; offset += iter->second; }
-      seqs[i].next = current.successor(iter->first);
+      seqs[i].next = iter->first; // Body runs use node identifiers.
       i++;
     }
   }
@@ -840,26 +813,13 @@ insert(DynamicGBWT& gbwt, std::vector<Sequence>& seqs, const Source& source, siz
   // Sanity check sample interval only here.
   if(sample_interval == 0) { sample_interval = std::numeric_limits<size_type>::max(); }
 
-  // The outgoing edges are not expected to be sorted during construction. As the endmarker
-  // may have millions of outgoing edges, we need a faster way of mapping destination nodes
-  // to edges.
-  std::unique_ptr<std::unordered_map<node_type, size_type>> endmarker_edges(new std::unordered_map<node_type, size_type>);
-  if(gbwt.sigma() > 0)
-  {
-    const DynamicRecord& endmarker = gbwt.record(ENDMARKER);
-    for(rank_type outrank = 0; outrank < endmarker.outdegree(); outrank++)
-    {
-      (*endmarker_edges)[endmarker.successor(outrank)] = outrank;
-    }
-  }
-
   for(size_type iterations = 1; ; iterations++)
   {
-    updateRecords(gbwt, seqs, iterations, sample_interval, endmarker_edges); // Insert the next nodes into the GBWT.
+    updateRecords(gbwt, seqs, iterations, sample_interval); // Insert the next nodes into the GBWT.
     nextPosition(seqs, source); // Determine the next position for each sequence.
     sortSequences(seqs); // Sort for the next iteration and remove the ones that have finished.
     if(seqs.empty()) { return iterations; }
-    rebuildOffsets(gbwt, seqs, endmarker_edges); // Rebuild offsets in outgoing edges and sequences.
+    rebuildOffsets(gbwt, seqs); // Rebuild offsets in outgoing edges and sequences.
     advancePosition(seqs, source); // Move the sequences to the next position.
   }
 }
@@ -872,9 +832,9 @@ insert(DynamicGBWT& gbwt, std::vector<Sequence>& seqs, const Source& source, siz
   causes a reallocation, 'text_length' is used to pass the actual length of the text.
   This function assumes that text.size() >= text_length.
 
-  insertBatch() leaves the index in a state where the outgoing edges are not necessarily
-  sorted. Subsequent insertBatch() calls are possible, but the index cannot be used
-  without calling recode().
+  insertBatch() maintains the index in a state where the outgoing edges are always
+  sorted and the body runs use node identifiers. Subsequent insertBatch() calls are
+  possible, and the index can be used without any post-processing.
 
   Flag has_both_orientations tells whether the text contains both orientations of each
   sequence.
@@ -944,7 +904,6 @@ DynamicGBWT::insert(const text_type& text, bool has_both_orientations, size_type
     return;
   }
   gbwt::insertBatch(*this, text, text.size(), 0, has_both_orientations, sample_interval);
-  this->recode();
 }
 
 void
@@ -964,7 +923,6 @@ DynamicGBWT::insert(const text_type& text, size_type text_length, bool has_both_
     std::exit(EXIT_FAILURE);
   }
   gbwt::insertBatch(*this, text, text_length, 0, has_both_orientations, sample_interval);
-  this->recode();
 }
 
 void
@@ -979,7 +937,6 @@ DynamicGBWT::insert(const vector_type& text, bool has_both_orientations, size_ty
     return;
   }
   gbwt::insertBatch(*this, text, text.size(), 0, has_both_orientations, sample_interval);
-  this->recode();
 }
 
 void
@@ -1295,9 +1252,6 @@ DynamicGBWT::merge(const GBWT& source, size_type batch_size, size_type sample_in
     }
   }
 
-  // Finally sort the outgoing edges.
-  this->recode();
-
   // Merge the metadata.
   mergeMetadata(*this, source, index_was_empty);
 
@@ -1382,28 +1336,19 @@ mergeOutgoing(const std::vector<edge_type>& left, const std::vector<edge_type>& 
 }
 
 /*
-  Recode the run from 'source' using 'outgoing' as the list of outgoing edges.
-*/
-
-run_type
-recodeRun(run_type run, const DynamicRecord& source, const std::vector<edge_type>& outgoing)
-{
-  run.first = edgeTo(source.successor(run.first), outgoing);
-  return run;
-}
-
-/*
   Merges 'right' into 'left' using the rank array. We need the node identifier for finding
   the correct range in the rank array and the number of sequences in 'left' for updating the
   samples from 'right'.
+
+  Body runs use node identifiers, so no recoding is necessary.
 */
 
 void
 mergeRecords(DynamicRecord& left, const DynamicRecord& right, ProducerBuffer<RankArray>& ra, node_type node, size_type left_sequences)
 {
   // Rebuild the record using these structures.
-  std::vector<edge_type> new_outgoing = mergeOutgoing(left.outgoing, right.outgoing);
-  RunMerger new_body(new_outgoing.size());
+  std::vector<edge_type> new_outgoing = mergeOutgoing(left.outgoing.toVector(), right.outgoing.toVector());
+  RunMerger new_body;
   std::vector<sample_type> new_samples;
 
   // Rank array contains the number of elements from 'left' before each element from 'right'.
@@ -1416,7 +1361,7 @@ mergeRecords(DynamicRecord& left, const DynamicRecord& right, ProducerBuffer<Ran
     // Add runs from 'left'.
     while(new_body.size() < ra->second + insert_count)
     {
-      if(left_run.second == 0) { left_run = recodeRun(*left_iter, left, new_outgoing); ++left_iter; }
+      if(left_run.second == 0) { left_run = *left_iter; ++left_iter; }
       size_type insert_length = std::min(static_cast<size_type>(left_run.second), ra->second + insert_count - new_body.size());
       new_body.insert(run_type(left_run.first, insert_length));
       left_run.second -= insert_length;
@@ -1428,7 +1373,7 @@ mergeRecords(DynamicRecord& left, const DynamicRecord& right, ProducerBuffer<Ran
       ++left_sample_iter;
     }
     // Add a single value and the possible sample from 'right'.
-    if(right_run.second == 0) { right_run = recodeRun(*right_iter, right, new_outgoing); ++right_iter; }
+    if(right_run.second == 0) { right_run = *right_iter; ++right_iter; }
     new_body.insert(right_run.first);
     if(right_sample_iter != right.ids.end() && right_sample_iter->first == insert_count)
     {
@@ -1443,7 +1388,7 @@ mergeRecords(DynamicRecord& left, const DynamicRecord& right, ProducerBuffer<Ran
   if(left_run.second > 0) { new_body.insert(left_run); }
   while(left_iter != left.body.end())
   {
-    new_body.insert(recodeRun(*left_iter, left, new_outgoing)); ++left_iter;
+    new_body.insert(*left_iter); ++left_iter;
   }
   // Add the remaining samples from 'left'.
   while(left_sample_iter != left.ids.end())
@@ -1454,7 +1399,7 @@ mergeRecords(DynamicRecord& left, const DynamicRecord& right, ProducerBuffer<Ran
 
   // Use the new data in 'left'.
   swapBody(left, new_body);
-  left.outgoing.swap(new_outgoing);
+  left.outgoing.fromVector(new_outgoing);
   left.ids.swap(new_samples);
 }
 
@@ -1708,8 +1653,6 @@ GBWTBuilder::finish()
   // Wait for the construction thread to finish.
   if(this->builder.joinable()) { this->builder.join(); }
 
-  // Finally recode the index to make it serializable.
-  this->index.recode();
 }
 
 void

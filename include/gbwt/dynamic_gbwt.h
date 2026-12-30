@@ -218,7 +218,7 @@ public:
 
   std::vector<edge_type> edges(node_type from) const
   {
-    return this->record(from).outgoing;
+    return this->record(from).outgoing.toVector();
   }
 
   node_type firstNode() const { return this->header.offset + 1; }
@@ -330,11 +330,7 @@ private:
   // Change offset and alphabet size.
   void forceResize(size_type new_offset, size_type new_sigma);
 
-  /*
-    Sort the outgoing edges and change the outranks in the runs accordingly.
-    While the GBWT works with any edge order, serialization requires sorted edges,
-    as the identifiers of destination nodes are gap-encoded.
-  */
+  // No-op: edges are always sorted and body runs use node identifiers.
   void recode();
 
   // Rebuild the incoming edges from the record bodies.
