@@ -235,7 +235,8 @@ struct Run
 //------------------------------------------------------------------------------
 
 /*
-  A support structure for run-length encoding outrank sequences.
+  A support structure for run-length encoding node sequences.
+  Runs are (node, length) pairs, where node is a node identifier.
 */
 
 struct RunMerger
@@ -243,24 +244,26 @@ struct RunMerger
   size_type              total_size;
   run_type               accumulator;
   std::vector<run_type>  runs;
-  std::vector<size_type> counts;
+  EdgeList               counts; // Maps node identifier to count.
 
-  RunMerger(size_type sigma) : total_size(0), accumulator(0, 0), counts(sigma) {}
+  RunMerger() : total_size(0), accumulator(0, 0) {}
 
   size_type size() const { return this->total_size; }
 
   void insert(run_type run)
   {
-    this->total_size += run.second; counts[run.first] += run.second;
+    this->total_size += run.second;
+    this->counts.increment(run.first, run.second);
     if(run.first == accumulator.first) { accumulator.second += run.second; }
     else { this->flush(); this->accumulator = run; }
   }
 
-  void insert(rank_type outrank)
+  void insert(node_type node)
   {
-    this->total_size++; counts[outrank]++;
-    if(outrank == accumulator.first) { accumulator.second++; }
-    else { this->flush(); this->accumulator = run_type(outrank, 1); }
+    this->total_size++;
+    this->counts.increment(node, 1);
+    if(static_cast<short_type>(node) == accumulator.first) { accumulator.second++; }
+    else { this->flush(); this->accumulator = run_type(static_cast<short_type>(node), 1); }
   }
 
   void flush()
@@ -272,7 +275,8 @@ struct RunMerger
     }
   }
 
-  void addEdge() { this->counts.push_back(0); }
+  // Returns the rank of the given node at the current position.
+  size_type rank(node_type node) const { return this->counts.get(node); }
 };
 
 //------------------------------------------------------------------------------
