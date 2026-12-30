@@ -260,70 +260,6 @@ EdgeList::contains(node_type node) const
   return (this->largeMap().find(short_node) != this->largeMap().end());
 }
 
-rank_type
-EdgeList::edgeTo(node_type node) const
-{
-  short_type short_node = static_cast<short_type>(node);
-  if(!(this->isLarge()))
-  {
-    short_type sz = this->smallSize();
-    for(short_type i = 0; i < sz; i++)
-    {
-      if(this->rep.small_edges[i].first == short_node) { return i; }
-      if(this->rep.small_edges[i].first > short_node) { return sz; }
-    }
-    return sz;
-  }
-  rank_type rank = 0;
-  for(const auto& kv : this->largeMap())
-  {
-    if(kv.first == short_node) { return rank; }
-    if(kv.first > short_node) { return this->largeMap().size(); }
-    rank++;
-  }
-  return this->largeMap().size();
-}
-
-node_type
-EdgeList::nodeAt(rank_type rank) const
-{
-  if(!(this->isLarge())) { return this->rep.small_edges[rank].first; }
-  auto iter = this->largeMap().begin();
-  std::advance(iter, rank);
-  return iter->first;
-}
-
-#ifdef GBWT_SAVE_MEMORY
-short_type&
-#else
-size_type&
-#endif
-EdgeList::offsetAt(rank_type rank)
-{
-  if(!(this->isLarge())) { return this->rep.small_edges[rank].second; }
-  auto iter = this->largeMap().begin();
-  std::advance(iter, rank);
-  return iter->second;
-}
-
-size_type
-EdgeList::offsetAt(rank_type rank) const
-{
-  if(!(this->isLarge())) { return this->rep.small_edges[rank].second; }
-  auto iter = this->largeMap().begin();
-  std::advance(iter, rank);
-  return iter->second;
-}
-
-edge_type
-EdgeList::edgeAt(size_type index) const
-{
-  if(!(this->isLarge())) { return this->rep.small_edges[index]; }
-  auto iter = this->largeMap().begin();
-  std::advance(iter, index);
-  return edge_type(iter->first, iter->second);
-}
-
 std::vector<edge_type>
 EdgeList::toVector() const
 {
@@ -422,10 +358,11 @@ DynamicRecord::writeBWT(std::vector<byte_type>& data) const
   // Write the body, converting node identifiers to outranks.
   if(this->outdegree() > 0)
   {
+    std::vector<edge_type> outgoing = this->outgoing.toVector();
     Run encoder(this->outdegree());
     for(run_type run : this->body)
     {
-      rank_type outrank = this->outgoing.edgeTo(run.first);
+      rank_type outrank = gbwt::edgeTo(run.first, outgoing);
       encoder.write(data, run_type(outrank, run.second));
     }
   }

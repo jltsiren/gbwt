@@ -138,18 +138,6 @@ public:
 
   bool contains(node_type node) const;
 
-  // Maps node to rank in the sorted order. Returns size() if not found.
-  rank_type edgeTo(node_type node) const;
-
-  // These assume that 'rank' is a valid edge rank.
-  node_type nodeAt(rank_type rank) const;
-#ifdef GBWT_SAVE_MEMORY
-  short_type& offsetAt(rank_type rank);
-#else
-  size_type& offsetAt(rank_type rank);
-#endif
-  size_type offsetAt(rank_type rank) const;
-
   // Returns the edges as a sorted vector.
   std::vector<edge_type> toVector() const;
 
@@ -160,20 +148,44 @@ public:
   class const_iterator
   {
   public:
-    const_iterator(const EdgeList& parent, size_type index) : parent(parent), index(index) {}
+    const_iterator(const EdgeList& parent, bool is_begin) : parent(parent)
+    {
+      if(parent.isLarge())
+      {
+        this->map_iter = (is_begin ? parent.largeMap().begin() : parent.largeMap().end());
+      }
+      else
+      {
+        this->index = (is_begin ? 0 : parent.smallSize());
+      }
+    }
 
-    edge_type operator*() const { return this->parent.edgeAt(this->index); }
-    const_iterator& operator++() { this->index++; return *this; }
-    bool operator!=(const const_iterator& another) const { return (this->index != another.index); }
-    bool operator==(const const_iterator& another) const { return (this->index == another.index); }
+    edge_type operator*() const
+    {
+      if(this->parent.isLarge()) { return edge_type(this->map_iter->first, this->map_iter->second); }
+      return this->parent.rep.small_edges[this->index];
+    }
+    const_iterator& operator++()
+    {
+      if(this->parent.isLarge()) { ++this->map_iter; }
+      else { ++this->index; }
+      return *this;
+    }
+    bool operator!=(const const_iterator& another) const { return !(*this == another); }
+    bool operator==(const const_iterator& another) const
+    {
+      if(this->parent.isLarge()) { return (this->map_iter == another.map_iter); }
+      return (this->index == another.index);
+    }
 
   private:
     const EdgeList& parent;
-    size_type       index;
+    size_type       index = 0;
+    std::map<short_type, short_type>::const_iterator map_iter;
   };
 
-  const_iterator begin() const { return const_iterator(*this, 0); }
-  const_iterator end() const { return const_iterator(*this, this->size()); }
+  const_iterator begin() const { return const_iterator(*this, true); }
+  const_iterator end() const { return const_iterator(*this, false); }
 
 private:
   constexpr static short_type LARGE_FLAG = 0x80000000;
@@ -189,9 +201,6 @@ private:
 
   // Converts from small to large representation.
   void convertToLarge();
-
-  // Returns the edge at the given rank.
-  edge_type edgeAt(size_type index) const;
 
   short_type size_flag;
 
@@ -272,33 +281,10 @@ struct DynamicRecord
 
   bool hasEdge(node_type to) const { return this->outgoing.contains(to); }
 
-  // Maps successor nodes to outranks.
-  rank_type edgeTo(node_type to) const { return this->outgoing.edgeTo(to); }
-
-  // These assume that 'outrank' is a valid outgoing edge.
-  node_type successor(rank_type outrank) const { return this->outgoing.nodeAt(outrank); }
-  size_type offset(rank_type outrank) const { return this->outgoing.offsetAt(outrank); }
-#ifdef GBWT_SAVE_MEMORY
-  short_type& offset(rank_type outrank) { return this->outgoing.offsetAt(outrank); }
-#else
-  size_type& offset(rank_type outrank) { return this->outgoing.offsetAt(outrank); }
-#endif
-
-//------------------------------------------------------------------------------
-
-  // These assume that 'inrank' is a valid incoming edge.
-  node_type predecessor(rank_type inrank) const { return this->incoming.nodeAt(inrank); }
-  size_type count(rank_type inrank) const { return this->incoming.offsetAt(inrank); }
-#ifdef GBWT_SAVE_MEMORY
-  short_type& count(rank_type inrank) { return this->incoming.offsetAt(inrank); }
-#else
-  size_type& count(rank_type inrank) { return this->incoming.offsetAt(inrank); }
-#endif
-
-  // The sum of count(inrank) for all 'inrank' with predecessor(inrank) < 'from'.
+  // The sum of offsets for all incoming edges with source node < 'from'.
   size_type countBefore(node_type from) const;
 
-  // The sum of count(inrank) for all 'inrank' with predecessor(inrank) <= 'from'.
+  // The sum of offsets for all incoming edges with source node <= 'from'.
   size_type countUntil(node_type from) const;
 
   // Increment the count of the incoming edge from 'from'.
