@@ -85,9 +85,9 @@ rank_type edgeTo(node_type to, const std::vector<edge_type>& outgoing);
 class EdgeList
 {
 public:
-  constexpr static size_type SMALL_CAPACITY = 3;
-
   typedef gbwt::size_type size_type;
+
+  constexpr static size_type SMALL_CAPACITY = 3;
 
   EdgeList() : size_flag(0) { this->rep.small_edges = {}; }
 
